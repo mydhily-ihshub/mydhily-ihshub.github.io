@@ -1,0 +1,425 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Geneva Crop Info</title>
+  <link rel="icon" href="data:," />
+  <style>
+    :root{
+      --accent: #2e7d32;
+      --bg: #e9fff0;
+      --card: #ffffff;
+      --muted: #666;
+      --btn: #2e7d32;
+      --btn-contrast: #fff;
+      --maxw: 820px;
+    }
+    *{box-sizing:border-box}
+    body{
+      margin:0;
+      padding:16px;
+      font-family: "Segoe UI", Tahoma, Geneva, Verdana, sans-serif;
+      background:linear-gradient(180deg,var(--bg),#f6fff6);
+      color:#113;
+      display:flex;
+      justify-content:center;
+    }
+    .container{
+      width:100%;
+      max-width:var(--maxw);
+    }
+    header{
+      text-align:center;
+      margin-bottom:14px;
+    }
+    h1{
+      margin:6px 0 0;
+      color:var(--accent);
+      font-size:1.6rem;
+    }
+    .marquee{
+      background:#c8f7c5;
+      padding:10px;
+      border-radius:8px;
+      color:var(--accent);
+      font-weight:600;
+      display:inline-block;
+    }
+    .controls{
+      display:flex;
+      gap:8px;
+      flex-wrap:wrap;
+      justify-content:center;
+      margin:12px 0;
+    }
+    button,input[type=file]{
+      padding:10px 14px;
+      border-radius:8px;
+      border:1px solid rgba(0,0,0,.06);
+      font-size:1rem;
+      background:var(--btn);
+      color:var(--btn-contrast);
+      cursor:pointer;
+    }
+    input[type=file]{ background: #fff; color: #111; border: 1px solid #ccc; padding:8px; }
+    .media{
+      display:flex;
+      gap:18px;
+      flex-wrap:wrap;
+      justify-content:center;
+      align-items:flex-start;
+      margin-top:8px;
+    }
+    .camera, .preview {
+      background:var(--card);
+      padding:12px;
+      border-radius:10px;
+      box-shadow:0 6px 18px rgba(0,0,0,0.06);
+      width:320px;
+      max-width:100%;
+      text-align:center;
+    }
+    video, canvas {
+      width:100%;
+      height:auto;
+      border-radius:6px;
+      background:#222;
+    }
+    #label-container{ margin-top:12px; text-align:center; }
+    .prediction-list{ list-style:none; padding:0; margin:8px 0 0; }
+    .prediction-list li{ padding:6px; border-radius:6px; background:#f6fff6; margin:6px 0; color:#0a3; display:flex; justify-content:space-between; align-items:center; }
+    .card{
+      margin-top:18px;
+      background:var(--card);
+      padding:14px;
+      border-radius:10px;
+      box-shadow:0 6px 18px rgba(0,0,0,0.06);
+    }
+    strong{ color:#093; }
+    .muted{ color:var(--muted); font-size:.95rem; }
+    .hidden{ display:none !important; }
+    footer{ margin-top:16px; text-align:center; color:var(--muted); font-size:.9rem; }
+    @media (max-width:520px){
+      .media{ flex-direction:column; align-items:center; }
+    }
+  </style>
+</head>
+<body>
+  <div class="container" role="main">
+    <header>
+      <div class="marquee" aria-hidden="true">🌾 Welcome to Geneva Crop Info - upload image or use camera to identify your crop!</div>
+      <h1>Geneva Crop Info</h1>
+      <p class="muted">Automatic crop identification + quick crop care tips</p>
+    </header>
+
+    <div class="controls" role="region" aria-label="Controls">
+      <button id="btn-webcam">Use Webcam</button>
+      <input id="file-input" type="file" accept="image/*" aria-label="Upload an image" />
+      <button id="btn-predict">Predict Crop</button>
+    </div>
+
+    <div class="media">
+      <div class="camera card" id="camera-card" aria-live="polite">
+        <div id="webcam-wrapper">
+          <!-- webcam.canvas will replace this element when camera starts -->
+          <video id="webcam" autoplay playsinline muted></video>
+        </div>
+        <p class="muted">Camera preview</p>
+      </div>
+
+      <div class="preview card" id="preview-card">
+        <canvas id="canvas" width="300" height="300" class="hidden"></canvas>
+        <div id="image-placeholder" style="padding:18px;color:#666;">No uploaded image</div>
+        <p class="muted">Uploaded image / static preview</p>
+      </div>
+    </div>
+
+    <div id="label-container" class="card" aria-live="polite">
+      <h3 id="detected-heading">Detection results</h3>
+      <div id="predictions" class="muted">No prediction yet.</div>
+    </div>
+
+    <div id="crop-info" class="card" aria-live="polite">
+      <h3>Crop information</h3>
+      <div id="crop-details" class="muted">No crop selected.</div>
+    </div>
+
+    <footer>
+      Tip: Allow camera access for live detection. Model: Teachable Machine image (provide your model ID in the code).
+    </footer>
+  </div>
+
+  <!-- Load TensorFlow.js first -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@3.21.0/dist/tf.min.js"></script>
+  <!-- Teachable Machine image library -->
+  <script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@0.8/dist/teachablemachine-image.min.js"></script>
+
+  <script>
+    // ---------- CONFIG ----------
+    // Replace with your model root path (the "model ID" you used). Keep trailing slash.
+    const MODEL_BASE_URL = "https://teachablemachine.withgoogle.com/models/ssoGoMVDU/"; // <--- your model
+    // ----------------------------
+
+    let model = null;
+    let maxPredictions = 0;
+    let webcam = null;
+    let usingWebcam = false;
+    const btnWebcam = document.getElementById('btn-webcam');
+    const btnPredict = document.getElementById('btn-predict');
+    const fileInput = document.getElementById('file-input');
+    const canvas = document.getElementById('canvas');
+    const imagePlaceholder = document.getElementById('image-placeholder');
+    const webcamElem = document.getElementById('webcam');
+    const labelContainer = document.getElementById('predictions');
+    const cropDetailsDiv = document.getElementById('crop-details');
+    const detectedHeading = document.getElementById('detected-heading');
+
+    // small helper to set messages
+    function setStatus(text){
+      labelContainer.innerHTML = text;
+    }
+
+    async function loadModelIfNeeded(){
+      if (model) return;
+      setStatus('Loading model... please wait.');
+      try {
+        const modelURL = MODEL_BASE_URL + "model.json";
+        const metadataURL = MODEL_BASE_URL + "metadata.json";
+        model = await tmImage.load(modelURL, metadataURL);
+        maxPredictions = model.getTotalClasses();
+        setStatus('Model loaded. Ready to predict.');
+      } catch (err) {
+        console.error(err);
+        setStatus('Error loading model. See console for details.');
+      }
+    }
+
+    // Initialize webcam
+    btnWebcam.addEventListener('click', async () => {
+      if (usingWebcam) {
+        stopWebcam();
+        return;
+      }
+      try {
+        await loadModelIfNeeded();
+        webcam = new tmImage.Webcam(320, 320, true); // width, height, flip
+        await webcam.setup(); // request access
+        await webcam.play();
+        usingWebcam = true;
+        // replace video element with the webcam.canvas (pre-built by tmImage)
+        const wrapper = document.getElementById('webcam-wrapper');
+        wrapper.innerHTML = "";
+        wrapper.appendChild(webcam.canvas);
+        btnWebcam.textContent = "Stop Webcam";
+        // start loop
+        window.requestAnimationFrame(loop);
+      } catch (err) {
+        console.error("Webcam error:", err);
+        setStatus('Cannot start webcam (permission denied or no webcam).');
+      }
+    });
+
+    function stopWebcam(){
+      if (!webcam) return;
+      webcam.stop();
+      webcam.canvas.remove();
+      // put back the original video placeholder
+      const wrapper = document.getElementById('webcam-wrapper');
+      wrapper.innerHTML = '<video id="webcam" autoplay playsinline muted></video>';
+      webcam = null;
+      usingWebcam = false;
+      btnWebcam.textContent = "Use Webcam";
+    }
+
+    async function loop(){
+      if (!usingWebcam || !webcam) return;
+      webcam.update();
+      window.requestAnimationFrame(loop);
+    }
+
+    // File upload handler
+    fileInput.addEventListener('change', async (ev) => {
+      const file = ev.target.files && ev.target.files[0];
+      if (!file) return;
+      await loadModelIfNeeded();
+      // stop webcam if running to avoid confusion
+      if (usingWebcam) stopWebcam();
+
+      const img = new Image();
+      img.onload = function(){
+        // draw to canvas (square crop/fit)
+        const size = 320;
+        canvas.width = size; canvas.height = size;
+        const ctx = canvas.getContext('2d');
+        // clear and draw with cover effect
+        ctx.fillStyle = "#fff";
+        ctx.fillRect(0,0,size,size);
+        // compute aspect-fit / cover
+        const ratio = Math.max(size / img.width, size / img.height);
+        const w = img.width * ratio;
+        const h = img.height * ratio;
+        const x = (size - w)/2;
+        const y = (size - h)/2;
+        ctx.drawImage(img, x, y, w, h);
+
+        // show preview
+        imagePlaceholder.classList.add('hidden');
+        canvas.classList.remove('hidden');
+      };
+      img.onerror = function(){ setStatus('Could not load the image.'); };
+      img.src = URL.createObjectURL(file);
+    });
+
+    // Predict button behavior: use webcam canvas if active, else use static canvas (uploaded image)
+    btnPredict.addEventListener('click', async () => {
+      if (!model) await loadModelIfNeeded();
+      if (!model) return;
+
+      let sourceCanvas = null;
+      if (usingWebcam && webcam && webcam.canvas) {
+        sourceCanvas = webcam.canvas;
+      } else if (canvas && canvas.width > 0 && !canvas.classList.contains('hidden')) {
+        sourceCanvas = canvas;
+      } else {
+        setStatus('No image source: upload an image or enable webcam first.');
+        return;
+      }
+
+      try {
+        setStatus('Predicting...');
+        const preds = await model.predict(sourceCanvas);
+        // sort by probability desc
+        preds.sort((a,b) => b.probability - a.probability);
+
+        // build list of top 3
+        const topN = Math.min(3, preds.length);
+        const ul = document.createElement('ul');
+        ul.className = 'prediction-list';
+        for (let i=0;i<topN;i++){
+          const p = preds[i];
+          const li = document.createElement('li');
+          li.innerHTML = `<span>${i+1}. ${p.className}</span><strong>${(p.probability*100).toFixed(2)}%</strong>`;
+          ul.appendChild(li);
+        }
+        labelContainer.innerHTML = "";
+        labelContainer.appendChild(ul);
+
+        // Show details for top1
+        showCropInfo(preds[0].className);
+      } catch (err) {
+        console.error(err);
+        setStatus('Prediction failed. See console for details.');
+      }
+    });
+
+    // Crop information dictionary (extendable)
+    function showCropInfo(crop){
+      const info = {
+        "Rice - Kharif": {
+      "Sowing time": "Kharif, June-July",
+      "Harvest time": "October–November",
+      "Climate": "Hot and humid; temperature 20–35 °C",
+      "Rainfall/Irrigation": "100–200 cm; requires standing water, irrigated if rainfall is low",
+      "Soil type and pH": "Clayey or loamy soil that can retain water; pH 5.5–6.5 (slightly acidic)",
+      "Fertilizer": "Nitrogen (urea), Phosphorus (DAP), Potash (MOP)",
+      "Pests": "Brown planthopper, stem borer",
+      "Diseases": "Blast, sheath blight, bacterial leaf blight"
+    },
+    "Wheat - Rabi": {
+      "Sowing time": "Rabi, October–November",
+      "Harvest time": "March–April",
+      "Climate": "Cool and dry; 10–25 °C",
+      "Rainfall/Irrigation": "50–90 cm; irrigation at crown root, heading, and grain-filling stages",
+      "Soil type and pH": "Well-drained loam or clay loam; pH 6–7.5",
+      "Fertilizer": "Nitrogen, Phosphorus, Potassium (NPK)",
+      "Pests": "Termites, aphids",
+      "Diseases": "Rust, smut, blight"
+    },
+    "Maize - Kharif": {
+      "Sowing time": "Kharif, June–July",
+      "Harvest time": "September–October",
+      "Climate": "Warm, moderate rainfall; 21–27 °C",
+      "Rainfall/Irrigation": "60–110 cm; irrigation at flowering and grain-filling stage",
+      "Soil type and pH": "Well-drained alluvial or loamy; pH 6–7",
+      "Fertilizer": "NPK (nitrogen-rich), zinc sulfate if deficiency seen",
+      "Pests": "Stem borer, fall armyworm",
+      "Diseases": "Leaf blight, rust, downy mildew"
+    },
+    "Soybean - Kharif": {
+      "Sowing time": "Kharif, June–July",
+      "Harvest time": "September–October",
+      "Climate": "Warm and moist; 20–30 °C",
+      "Rainfall/Irrigation": "60–120 cm; irrigation needed during flowering and pod-filling",
+      "Soil type and pH": "Well-drained loamy soil; pH 6–7.5",
+      "Fertilizer": "Phosphorus, Potassium, Rhizobium culture for nitrogen fixation",
+      "Pests": "Pod borer, whitefly, aphids",
+      "Diseases": "Rust, root rot, bacterial blight"
+    },
+    "Cotton - Kharif": {
+      "Sowing time": "Kharif, April–May/before monsoon",
+      "Harvest time": "October–January",
+      "Climate": "Warm, dry during growth; 21–30 °C",
+      "Rainfall/Irrigation": "50–100 cm; requires irrigation if rainfall is low",
+      "Soil type and pH": "Black cotton soil (regur) or well-drained loamy; pH 6–7.5",
+      "Fertilizer": "Nitrogen, Phosphorus, Potassium (NPK), organic manure",
+      "Pests": "Bollworm, aphids, whiteflies",
+      "Diseases": "Wilt, leaf curl virus"
+    },
+    "Mustard - Rabi": {
+      "Sowing time": "Rabi, October–November",
+      "Harvest time": "February–March",
+      "Climate": "Cool, dry winters; 10–25 °C",
+      "Rainfall/Irrigation": "25–75 cm; irrigation at flowering and pod formation",
+      "Soil type and pH": "Well-drained loam or sandy loam; pH 6–7.5",
+      "Fertilizer": "Nitrogen, Phosphorus, Sulphur; organic manure beneficial",
+      "Pests": "Aphids, painted bug",
+      "Diseases": "White rust, downy mildew, Alternaria blight"
+    },
+    "Gram - Rabi": {
+      "Sowing time": "Rabi, October–November",
+      "Harvest time": "March–April",
+      "Climate": "Cool, dry season; 20–25 °C",
+      "Rainfall/Irrigation": "40–60 cm; mostly rainfed, one irrigation at pod filling",
+      "Soil type and pH": "Well-drained loamy or black soil; pH 6–8",
+      "Fertilizer": "Phosphorus-rich, Rhizobium inoculation for nitrogen fixation",
+      "Pests": "Pod borer, cutworm",
+      "Diseases": "Wilt, Ascochyta blight"
+    },
+    "Peas - Rabi": {
+      "Sowing time": "Rabi, October–November",
+      "Harvest time": "February–March",
+      "Climate": "Cool climate; 10–25 °C",
+      "Rainfall/irrigation": "50–75 cm; irrigation at flowering and pod formation",
+      "Soil type and pH": "Well-drained loamy soil; pH 6–7.5",
+      "Fertilizer": "Moderate NPK, Rhizobium culture for nitrogen fixation",
+      "Pests": "Aphids, pod borers",
+      "Diseases": "Powdery mildew, rust"
+    }
+  };
+const cropDetailsDiv = document.getElementById('crop-details');
+
+  const details = info[crop];
+  if (!details) {
+    cropDetailsDiv.innerHTML = `<p>No data found for <strong>${crop}</strong>. Please check the crop name or extend the database.</p>`;
+    return;
+  }
+
+  // Dynamically generate HTML for all key-value pairs
+  let html = `<h4>${crop}</h4><ul style="list-style:none;padding:0;">`;
+  for (const [key, value] of Object.entries(details)) {
+    html += `<li><strong>${key}:</strong> ${value}</li>`;
+  }
+  html += `</ul>`;
+
+  cropDetailsDiv.innerHTML = html;
+}
+
+    // unload webcam on page hide to free camera
+    window.addEventListener('pagehide', () => { if (usingWebcam) stopWebcam(); });
+
+    // ---- optional: preload model in background (uncomment if you want)
+    // loadModelIfNeeded();
+  </script>
+</body>
+</html>
